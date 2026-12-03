@@ -39,6 +39,11 @@ from ...integrations import (
     use_kernelized_func,
 )
 from ...integrations.accelerate import force_accelerate_hooks
+from ...integrations.linear_attention_packed import (
+    supports_varlen,
+    varlen_causal_conv1d_forward,
+    varlen_jamba_scan_forward,
+)
 from ...masking_utils import create_causal_mask, create_recurrent_attention_mask
 from ...modeling_layers import GenericForSequenceClassification, GradientCheckpointingLayer
 from ...modeling_outputs import MoeCausalLMOutputWithPast, MoeModelOutputWithPast
@@ -263,6 +268,7 @@ def causal_conv1d_fn(
 
 
 @use_kernel_forward_from_hub("causal_conv1d_forward")
+@supports_varlen(varlen_causal_conv1d_forward)
 def causal_conv1d_forward(
     conv1d: nn.Conv1d,
     hidden_states: torch.Tensor,
@@ -470,6 +476,7 @@ def mamba_selective_scan(
 
 
 @use_kernel_forward_from_hub("mamba_scan_forward")
+@supports_varlen(varlen_jamba_scan_forward)
 def mamba_scan_forward(
     module: nn.Module,
     hidden_states: torch.Tensor,
@@ -536,7 +543,7 @@ def mamba_scan_forward(
     )
     # Cannot be more than the number of tokens
     num_intermediate_recurrent_states = min(num_intermediate_recurrent_states, seq_len)
-    # Since we want the last num_intermediate_recurrent_states, we need to artifically remove them from the chunks, and split the inputs
+    # Since we want the last num_intermediate_recurrent_states, we need to artificially remove them from the chunks, and split the inputs
     effective_sequence_length = seq_len - num_intermediate_recurrent_states
     chunked_hidden_states, sequential_hidden_states = torch.tensor_split(
         hidden_states, [effective_sequence_length], dim=2

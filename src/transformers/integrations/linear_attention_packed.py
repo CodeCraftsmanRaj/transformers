@@ -197,6 +197,146 @@ def conv1d_and_update_varlen(
     return out.t().to(hidden_states.dtype)
 
 
+def varlen_mamba_scan_forward(
+    module: nn.Module,
+    hidden_states: torch.Tensor,
+    time_step: torch.Tensor,
+    B: torch.Tensor,
+    C: torch.Tensor,
+    gate: torch.Tensor,
+    cache: Cache | PagedAttentionCache | None,
+    cu_seq_lens_q: torch.Tensor | None = None,
+    read_index: torch.Tensor | None = None,
+    has_previous_state: torch.Tensor | None = None,
+    **kwargs,
+) -> torch.Tensor:
+    """Version of `mamba_scan_forward` for packed sequences, with the same signature. The sequences are packed as a
+    batch of one: `hidden_states`, `time_step` and `gate` have shape [1, intermediate_size, num_tokens], `B` and `C`
+    have shape [1, num_tokens, ssm_state_size]. For caching, this function accepts either no cache, or a
+    PagedAttentionCache with a state index, like `varlen_causal_conv1d_forward`."""
+    if cu_seq_lens_q is None:
+        raise ValueError("cu_seq_lens_q is required for varlen mamba scan forward.")
+
+    batch_size = cu_seq_lens_q.shape[0] - 1
+    intermediate_size, ssm_state_size = module.A_log.shape
+
+    # No cache: create temporary states and state indices that will be discarded after the scan
+    if cache is None:
+        recurrent_state = hidden_states.new_zeros(batch_size + 1, intermediate_size, ssm_state_size)
+        read_index = torch.arange(1, batch_size + 1, device=hidden_states.device)
+        has_previous_state = torch.zeros(batch_size, dtype=torch.bool, device=hidden_states.device)
+    # If there is a cache, it must be a PagedAttentionCache and the read_index must be provided
+    elif isinstance(cache, PagedAttentionCache) and read_index is not None:
+        recurrent_state = cache.get_recurrent_state(module.layer_idx, state_idx=0)
+    else:
+        raise ValueError(f"Invalid (cache, read_index) combination: {(type(cache), type(read_index)) = }.")
+
+    out = selective_scan_and_update_varlen(
+        hidden_states[0],
+        recurrent_state,
+        time_step[0],
+        -torch.exp(module.A_log.float()),
+        B[0].transpose(0, 1),
+        C[0].transpose(0, 1),
+        module.D,
+        gate[0],
+        module.dt_proj.bias,
+        True,
+        cu_seq_lens_q,
+        read_index,
+        has_previous_state,
+    )
+    return out[None]
+
+
+@torch.compiler.disable  # the loop length comes from the host, so dynamo would unroll it for every set of lengths
+def selective_scan_and_update_varlen(
+    hidden_states: torch.Tensor,
+    recurrent_state: torch.Tensor,
+    dt: torch.Tensor,
+    A: torch.Tensor,
+    B: torch.Tensor,
+    C: torch.Tensor,
+    D: torch.Tensor,
+    z: torch.Tensor,
+    delta_bias: torch.Tensor | None,
+    delta_softplus: bool,
+    cu_seq_lens_q: torch.Tensor,
+    read_index: torch.Tensor,
+    has_previous_state: torch.Tensor,
+) -> torch.Tensor:
+    """Selective scan of Mamba over packed sequences, with per-sequence recurrent states that are updated in place.
+
+    Args:
+        hidden_states: Packed inputs of shape [intermediate_size, num_tokens]. Tokens past `cu_seq_lens_q[-1]` are
+            padding.
+        recurrent_state: Cache of shape [cache_size, intermediate_size, ssm_state_size], updated in place.
+        dt: Time steps of shape [intermediate_size, num_tokens].
+        A: State matrix of shape [intermediate_size, ssm_state_size], in fp32 like the kernel requires.
+        B: Input projection of shape [ssm_state_size, num_tokens].
+        C: Output projection of shape [ssm_state_size, num_tokens].
+        D: Skip connection of shape [intermediate_size].
+        z: Gate of shape [intermediate_size, num_tokens], applied with a SiLU.
+        delta_bias: Optional bias added to the time steps, shape [intermediate_size].
+        delta_softplus: Whether to apply a softplus to the time steps, after the bias.
+        cu_seq_lens_q: Cumulative sequence lengths, shape [batch_size + 1].
+        read_index: Physical index of each cached state, shape [batch_size].
+        has_previous_state: Tensor of shape [batch_size] indicating if the state in cache is initialized.
+
+    Returns:
+        The output of shape [intermediate_size, num_tokens], in the dtype of `hidden_states`.
+    """
+    input_dtype = hidden_states.dtype
+    num_tokens = hidden_states.shape[1]
+    cu_seq_lens_q = cu_seq_lens_q.long()
+
+    # Sort the sequences by decreasing length, so the ones still running at any position are a prefix. This reads the
+    # lengths on the host, which syncs (unlike the kernel)
+    seq_lens = (cu_seq_lens_q[1:] - cu_seq_lens_q[:-1]).tolist()
+    order = sorted(range(len(seq_lens)), key=lambda i: seq_lens[i], reverse=True)
+    sorted_lens = [seq_lens[i] for i in order]
+    order = torch.tensor(order, device=cu_seq_lens_q.device)
+    starts = cu_seq_lens_q[:-1][order]
+    read_index = read_index.long()[order]
+
+    # Token-major fp32 inputs, so that each step gathers rows. The time step bias and softplus apply to all tokens
+    dt = dt.t().float()  # [num_tokens, intermediate_size]
+    if delta_bias is not None:
+        dt = dt + delta_bias.float()
+    if delta_softplus:
+        dt = nn.functional.softplus(dt)
+    hidden_states = hidden_states.t().float()  # [num_tokens, intermediate_size]
+    B, C = B.t().float(), C.t().float()  # [num_tokens, ssm_state_size]
+
+    # Start from the cached states, zeroed for the sequences without a previous state
+    state = recurrent_state[read_index].float()  # [batch_size, intermediate_size, ssm_state_size]
+    state = state * has_previous_state[order][:, None, None].to(state.dtype)
+
+    # Scan one position at a time. Sequences are sorted by length, so the ones that ended are the last rows of `state`:
+    # their states are final, so they are set aside
+    out = torch.zeros(num_tokens, A.shape[0], dtype=torch.float32, device=state.device)
+    finished_states = []
+    num_running = len(sorted_lens)
+    for position in range(sorted_lens[0]):
+        while sorted_lens[num_running - 1] <= position:
+            num_running -= 1
+        if num_running < state.shape[0]:
+            finished_states.append(state[num_running:])
+            state = state[:num_running]
+        token_idx = starts[:num_running] + position
+        token_dt = dt[token_idx]  # [num_running, intermediate_size]
+        deltaB_u = (token_dt * hidden_states[token_idx])[..., None] * B[token_idx][:, None, :]
+        state = torch.exp(token_dt[..., None] * A) * state + deltaB_u
+        out[token_idx] = (state @ C[token_idx][..., None]).squeeze(-1)
+    state = torch.cat([state, *reversed(finished_states)])
+
+    # Apply the skip connection and the gate, then write the last states back
+    out = (out + hidden_states * D.float()) * nn.functional.silu(z.t().float())
+    recurrent_state.index_copy_(0, read_index, state.to(recurrent_state.dtype))
+
+    return out.t().to(input_dtype)
+
+
 # def causal_conv1d_update(
 #     hidden_states: torch.Tensor,             # vLLM equivalent is "x"
 #     conv_state: torch.Tensor,
