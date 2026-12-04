@@ -66,6 +66,7 @@ jobs:
           echo "vLLM commit date: $VLLM_COMMIT_DATE"
 
   vllm-test-examples:
+    if: false  # [Temporary] final verification of PR #51694: only vllm-test-transformers
     permissions:
       contents: read
     name: Test vLLM examples and weight mapping
@@ -125,6 +126,7 @@ jobs:
   # Mirrors vLLM's Buildkite CI: test_can_initialize_small_subset only.
   # See .buildkite/test_areas/models_basic.yaml in vllm-project/vllm.
   vllm-test-init:
+    if: false  # [Temporary] final verification of PR #51694: only vllm-test-transformers
     permissions:
       contents: read
     name: "Test vLLM initialization (small subset, shard ${{ matrix.shard }} / 4)"
@@ -252,6 +254,7 @@ jobs:
   # Multimodal processing tests split across 4 parallel shards (this test takes a long time).
   # Mirrors vLLM's Buildkite CI: parallelism: 4 + pytest-shard (see .buildkite/test_areas/models_multimodal.yaml).
   vllm-test-multimodal-processing:
+    if: false  # [Temporary] final verification of PR #51694: only vllm-test-transformers
     permissions:
       contents: read
     name: "Test vLLM multimodal processing (shard ${{ matrix.shard }} / 4)"
@@ -301,6 +304,7 @@ jobs:
   # release and doesn't run `tests/tokenizers_` / `tests/transformers_utils` at all (commented out in its
   # `.buildkite/test_areas/misc.yaml`).
   vllm-test-tokenizers-configs:
+    if: false  # [Temporary] final verification of PR #51694: only vllm-test-transformers
     permissions:
       contents: read
     name: "Test vLLM tokenizers, chat templates and configs"
@@ -393,6 +397,7 @@ jobs:
   # logprobs / embeddings / scores. Same selection as vLLM's own CPU CI (`.buildkite/hardware_tests/cpu.yaml`,
   # "CPU-Language Generation and Pooling Model Tests": the `cpu_model` tests), plus the CLIP / SigLIP pooling tests.
   vllm-test-hf-comparison:
+    if: false  # [Temporary] final verification of PR #51694: only vllm-test-transformers
     permissions:
       contents: read
     name: "Test vLLM vs transformers outputs (shard ${{ matrix.shard }} / 4)"
@@ -581,6 +586,7 @@ jobs:
   # generation counterpart of `tests/models/transformers/` (run in `vllm-test-transformers`). One matrix entry per test
   # file (only ~12 tests in total, so `--num-shards` could leave a shard without tests).
   vllm-test-multimodal-generation:
+    if: false  # [Temporary] final verification of PR #51694: only vllm-test-transformers
     permissions:
       contents: read
     name: "Test vLLM Transformers backend multimodal generation (${{ matrix.modality }})"
@@ -635,6 +641,7 @@ jobs:
   # parsers (special tokens of the model's tokenizer) and video frame sampling (vs the HF video processors). Only the test
   # files that use transformers objects; all pure Python (tokenizer / processor downloads, no model forward).
   vllm-test-tokenizer-features:
+    if: false  # [Temporary] final verification of PR #51694: only vllm-test-transformers
     permissions:
       contents: read
     name: "Test vLLM structured output, detokenizer, parsers and video processing"
@@ -740,6 +747,7 @@ jobs:
   # `tests/models/multimodal/generation` (vLLM's CPU CI: "CPU-Multi-Modal Model Tests"), the multimodal counterpart of
   # `vllm-test-hf-comparison`. Not included: test_ultravox.py (its `cpu_model` tests have no transformers reference).
   vllm-test-multimodal-hf-comparison:
+    if: false  # [Temporary] final verification of PR #51694: only vllm-test-transformers
     permissions:
       contents: read
     name: "Test vLLM vs transformers outputs, multimodal models (shard ${{ matrix.shard }} / 4)"
@@ -860,6 +868,7 @@ jobs:
   # - the entries vLLM marks `skip` (cosmos3, dots_ocr, glm4v, glm_ocr, intern_vl, intern_vl-video, isaac, pixtral_hf,
   #   intern_vl-diff-patches).
   vllm-test-multimodal-hf-comparison-more:
+    if: false  # [Temporary] final verification of PR #51694: only vllm-test-transformers
     permissions:
       contents: read
     name: "Test vLLM vs transformers outputs, more multimodal models (shard ${{ matrix.shard }} / 8)"
@@ -915,6 +924,7 @@ jobs:
   # - tests/v1/e2e/general/test_async_scheduling_accuracy.py: "preemption test had no preemptions" on CPU (the test
   #   relies on a small GPU KV cache to force preemptions); vLLM runs it on GPU only.
   vllm-test-hf-comparison-misc:
+    if: false  # [Temporary] final verification of PR #51694: only vllm-test-transformers
     permissions:
       contents: read
     name: "Test vLLM vs transformers outputs, other areas (basic correctness, prompt embeds, tensorizer, quantization)"
@@ -1071,7 +1081,7 @@ jobs:
           python3 transformers/utils/ci_report_notify.py \
             --reports-dir ./vllm-ci-reports \
             --hub-repo hf-internal-testing/transformers_vllm_ci_gpu \
-            --slack-channel "#transformers-ci-vllm" \
+            --slack-channel "#transformers-ci-dummy" \
             --commit "vllm=vllm-project/vllm@$VLLM_COMMIT" \
             --commit-date "transformers=$TRANSFORMERS_COMMIT_DATE" \
             --commit-date "vllm=$VLLM_COMMIT_DATE"
